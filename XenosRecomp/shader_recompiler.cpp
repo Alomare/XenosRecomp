@@ -1035,11 +1035,9 @@ void ShaderRecompiler::recompile(const AluInstruction& instr)
 
         case AluScalarOpcode::Logc:
         case AluScalarOpcode::Log:
-            // Of 0, the lowest finite value on the console, where 0 * anything is 0. Games
-            // multiply it by a specular power: from FLT_MIN that overflows to -infinity here, and
-            // a power of 0 then makes NaN, black (Web of Shadows' billboards, up to a straight
-            // line where the reflected sun passes the horizon). This is as good as minus infinity
-            // to exp2, and can't overflow.
+            // Clamped well above the lowest float: multiplying that overflows to -infinity, and
+            // -infinity * 0 is NaN. A precaution: not checked against the console, and not
+            // confirmed to fix anything seen in a game. exp2 of -1e10 is still 0.
             print("clamp(log2({}), -1e10, FLT_MAX)", op(SCALAR_0));
             break;
 
