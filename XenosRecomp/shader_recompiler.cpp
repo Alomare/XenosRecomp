@@ -1370,7 +1370,12 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
         }
     #endif
 
-        out += "\tout float4 oPos : SV_Position";
+        // precise: the same position maths must give the same bits in every shader. Games draw
+        // a surface in several passes with different shaders and test depth against the first
+        // (Web of Shadows draws its city into depth alone, then in colour with GREATER_EQUAL);
+        // left free, the compiler fuses and reorders each shader differently, and the later
+        // passes lose to the first by a hair: black shapes and flicker.
+        out += "\tout precise float4 oPos : SV_Position";
 
         for (auto& [usage, usageIndex] : INTERPOLATORS)
             print(",\n\tout float4 o{0}{1} : {2}{1}", USAGE_VARIABLES[uint32_t(usage)], usageIndex, USAGE_SEMANTICS[uint32_t(usage)]);
@@ -1486,7 +1491,7 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
     {
         if (!printedRegisters[i])
         {
-            print("\tfloat4 r{} = ", i);
+            print("\t{}float4 r{} = ", isPixelShader ? "" : "precise ", i);
             if (isPixelShader && i == ((shader->fieldC >> 8) & 0xFF))
             {
                 out += "float4((iPos.xy / g_TargetScale - 0.5) * float2(iFace ? 1.0 : -1.0, 1.0), 0.0, 0.0);\n";
@@ -1507,7 +1512,7 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
     out += "\tint a0 = 0;\n";
     out += "\tint aL = 0;\n";
     out += "\tbool p0 = false;\n";
-    out += "\tfloat ps = 0.0;\n";
+    out += isPixelShader ? "\tfloat ps = 0.0;\n" : "\tprecise float ps = 0.0;\n";
     if (isPixelShader)
     {
 #ifdef UNLEASHED_RECOMP

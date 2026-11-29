@@ -142,6 +142,13 @@ int main(int argc, char** argv)
 
                 shader.specConstantsMask = recompiler.specConstantsMask;
 
+                // XENOS_RECOMP_DUMP_ALL names a folder to write every shader's HLSL to, to read one.
+                if (const char* folder = std::getenv("XENOS_RECOMP_DUMP_ALL"))
+                {
+                    std::ofstream file(std::filesystem::path(folder) / fmt::format("{:016X}.hlsl", hashShaderPair.first));
+                    file << recompiler.out;
+                }
+
                 // Never freed: a worker thread ends while the process exits, and its destructor would call into
                 // the DXC library after the library's own state is gone (a crash at exit on Linux).
                 thread_local DxcCompiler* dxcCompiler = new DxcCompiler();
