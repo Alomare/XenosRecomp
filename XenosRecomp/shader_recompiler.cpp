@@ -1035,7 +1035,12 @@ void ShaderRecompiler::recompile(const AluInstruction& instr)
 
         case AluScalarOpcode::Logc:
         case AluScalarOpcode::Log:
-            print("clamp(log2({}), FLT_MIN, FLT_MAX)", op(SCALAR_0));
+            // Of 0, the lowest finite value on the console, where 0 * anything is 0. Games
+            // multiply it by a specular power: from FLT_MIN that overflows to -infinity here, and
+            // a power of 0 then makes NaN, black (Web of Shadows' billboards, up to a straight
+            // line where the reflected sun passes the horizon). This is as good as minus infinity
+            // to exp2, and can't overflow.
+            print("clamp(log2({}), -1e10, FLT_MAX)", op(SCALAR_0));
             break;
 
         case AluScalarOpcode::Rcpc:
