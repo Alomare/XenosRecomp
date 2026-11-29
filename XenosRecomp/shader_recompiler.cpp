@@ -1700,6 +1700,21 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
         out += "\t\t{\n";
     }
 
+    // Boolean constants 0-127 belong to vertex shaders and 128-255 to pixel shaders; constant
+    // tables number each stage's from 0.
+    auto boolCondition = [&](uint32_t boolAddress, bool condition) -> std::string
+        {
+            const uint32_t boolIndex = boolAddress & 127;
+            auto findResult = boolConstants.find(boolIndex);
+            if (findResult != boolConstants.end())
+                return fmt::format("(g_Booleans & {}) {}= 0", findResult->second, condition ? "!" : "=");
+
+            return fmt::format("(g_Booleans & (1 << {})) {}= 0", boolIndex + (isPixelShader ? 16 : 0), condition ? "!" : "=");
+        };
+
+    // A shader whose last block is conditional can also end without running it.
+    bool endIsConditional = false;
+
     controlFlowCode = code;
     instrAddress = 0;
     uint32_t pc = 0;
@@ -1757,7 +1772,17 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
                 address = cfInstr.condExec.address;
                 count = cfInstr.condExec.count;
                 sequence = cfInstr.condExec.sequence;
-                shouldReturn = (cfInstr.opcode == ControlFlowOpcode::CondExecEnd || cfInstr.opcode == ControlFlowOpcode::CondExecEnd);
+                shouldReturn = (cfInstr.opcode == ControlFlowOpcode::CondExecEnd || cfInstr.opcode == ControlFlowOpcode::CondExecPredCleanEnd);
+
+                // These run only if a boolean constant has the given value. Without the test
+                // every block ran: Web of Shadows' materials sampled textures they don't have
+                // and blended towards them (white shopfronts).
+                indent();
+                println("if ({})", boolCondition(cfInstr.condExec.boolAddress, cfInstr.condExec.condition));
+                indent();
+                out += "{\n";
+                ++indentation;
+                shouldCloseCurlyBracket = true;
                 break;
 
             case ControlFlowOpcode::CondExecPred:
@@ -1766,6 +1791,14 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
                 count = cfInstr.condExecPred.count;
                 sequence = cfInstr.condExecPred.sequence;
                 shouldReturn = (cfInstr.opcode == ControlFlowOpcode::CondExecPredEnd);
+
+                // And these only if the predicate does.
+                indent();
+                println("if ({}p0)", cfInstr.condExecPred.condition ? "" : "!");
+                indent();
+                out += "{\n";
+                ++indentation;
+                shouldCloseCurlyBracket = true;
                 break;
 
             case ControlFlowOpcode::LoopStart:
@@ -1821,15 +1854,7 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
                     }
                     else
                     {
-                        // Boolean constants 0-127 belong to vertex shaders and
-                        // 128-255 to pixel shaders; constant tables number
-                        // each stage's from 0.
-                        const uint32_t boolIndex = uint32_t(cfInstr.condJmp.boolAddress) & 127;
-                        auto findResult = boolConstants.find(boolIndex);
-                        if (findResult != boolConstants.end())
-                            println("if ((g_Booleans & {}) {}= 0)", findResult->second, cfInstr.condJmp.condition ^ simpleControlFlow ? "!" : "=");
-                        else
-                            println("if ((g_Booleans & (1 << {})) {}= 0)", boolIndex + (isPixelShader ? 16 : 0), cfInstr.condJmp.condition ^ simpleControlFlow ? "!" : "=");
+                        println("if ({})", boolCondition(cfInstr.condJmp.boolAddress, cfInstr.condJmp.condition ^ simpleControlFlow));
                     }
 
                     if (simpleControlFlow)
@@ -1925,6 +1950,8 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
 
             if (shouldReturn)
             {
+                endIsConditional = shouldCloseCurlyBracket;
+
                 if (isPixelShader)
                 {
                     specConstantsMask |= SPEC_CONSTANT_ALPHA_TEST;
@@ -1997,6 +2024,14 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
 
         controlFlowCode += 3;
         instrAddress += 12;
+    }
+
+    if (endIsConditional)
+    {
+        if (isPixelShader)
+            out += "\tif (g_SpecConstants() & SPEC_CONSTANT_ALPHA_TEST) { clip(oC0.w - g_AlphaThreshold); }\n";
+        else
+            out += "\toPos.xy += g_HalfPixelOffset * oPos.w;\n";
     }
 
     if (!simpleControlFlow)
