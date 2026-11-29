@@ -234,8 +234,72 @@ void ShaderRecompiler::recompile(const VertexFetchInstruction& instr, uint32_t a
 
 void ShaderRecompiler::recompile(const TextureFetchInstruction& instr, bool bicubic)
 {
-    if (instr.opcode != FetchOpcode::TextureFetch && instr.opcode != FetchOpcode::GetTextureWeights)
+    // getGradients needs no texture: it differentiates its coordinates. Leaving it out left
+    // its register at zero; Web of Shadows' water builds its ripples' tangent frame from it.
+    if (instr.opcode == FetchOpcode::GetTextureGradients)
+    {
+        if (instr.isPredicated)
+        {
+            indent();
+            println("if ({}p0)", instr.predCondition ? "" : "!");
+            indent();
+            out += "{\n";
+            ++indentation;
+        }
+
+        std::string mask;
+        for (size_t i = 0; i < 4; i++)
+        {
+            const auto swizzle = getDestSwizzle(instr.dstSwizzle, i);
+            if (swizzle >= FetchDestinationSwizzle::X && swizzle <= FetchDestinationSwizzle::W)
+                mask += SWIZZLES[i];
+        }
+
+        if (!mask.empty())
+        {
+            indent();
+            print("r{}.{} = getGradients(r{}.{}{}).", instr.dstRegister, mask, instr.srcRegister,
+                SWIZZLES[instr.srcSwizzle & 0x3], SWIZZLES[(instr.srcSwizzle >> 2) & 0x3]);
+            printDstSwizzle(instr.dstSwizzle, true);
+            out += ";\n";
+        }
+
+        printDstSwizzle01(instr.dstRegister, instr.dstSwizzle);
+
+        if (instr.isPredicated)
+        {
+            --indentation;
+            indent();
+            out += "}\n";
+        }
         return;
+    }
+
+    // setTexLOD and setTexGradients hold a LOD or gradients for later fetches that ask for them.
+    if (instr.opcode == FetchOpcode::SetTextureLod || instr.opcode == FetchOpcode::SetTextureGradientsHorz ||
+        instr.opcode == FetchOpcode::SetTextureGradientsVert)
+    {
+        if (instr.isPredicated)
+        {
+            indent();
+            println("if ({}p0)", instr.predCondition ? "" : "!");
+        }
+        indent();
+        if (instr.opcode == FetchOpcode::SetTextureLod)
+            println("{}textureLod = r{}.{};", instr.isPredicated ? "\t" : "", instr.srcRegister, SWIZZLES[instr.srcSwizzle & 0x3]);
+        else
+            println("{}textureGradient{} = r{}.{}{}{};", instr.isPredicated ? "\t" : "",
+                instr.opcode == FetchOpcode::SetTextureGradientsHorz ? 'X' : 'Y', instr.srcRegister,
+                SWIZZLES[instr.srcSwizzle & 0x3], SWIZZLES[(instr.srcSwizzle >> 2) & 0x3], SWIZZLES[(instr.srcSwizzle >> 4) & 0x3]);
+        return;
+    }
+
+    if (instr.opcode != FetchOpcode::TextureFetch && instr.opcode != FetchOpcode::GetTextureWeights)
+    {
+        indent();
+        println("// fetch opcode {} is not handled (r{})", uint32_t(instr.opcode), instr.dstRegister);
+        return;
+    }
 
     if (instr.isPredicated)
     {
@@ -343,6 +407,33 @@ void ShaderRecompiler::recompile(const TextureFetchInstruction& instr, bool bicu
     if (instr.opcode == FetchOpcode::TextureFetch && instr.dimension == TextureDimension::Texture2D && instr.texCoordDenorm)
         out += "Unnormalized";
 
+    // The LOD the fetch asks for, as Xenia reads the instruction (pixel shaders; vertex
+    // shaders' fetches stay as they were): without a computed LOD it is explicit (the register
+    // LOD from setTexLOD if asked for, plus the instruction's bias); with one, those bias it,
+    // and setTexGradients' gradients can stand in for the pixel's own. Games set an explicit
+    // LOD where their coordinates jump, as Web of Shadows' windows do at each window's edge.
+    std::string lodArgument;
+    if (instr.opcode == FetchOpcode::TextureFetch && isPixelShader && !bicubic && instr.dimension != TextureDimension::Texture1D)
+    {
+        const float bias = instr.lodBias / 16.0f;
+        const std::string lod = instr.useRegLod ? fmt::format("textureLod + {}", bias) : fmt::format("{}", bias);
+        if (!instr.useCompLod)
+        {
+            out += "Level";
+            lodArgument = lod;
+        }
+        else if (instr.useRegGradients && instr.dimension == TextureDimension::Texture2D && !instr.texCoordDenorm)
+        {
+            out += "Grad";
+            lodArgument = fmt::format("textureGradientX.xy * exp2({0}), textureGradientY.xy * exp2({0})", lod);
+        }
+        else if (instr.useRegLod || instr.lodBias != 0)
+        {
+            out += "Bias";
+            lodArgument = lod;
+        }
+    }
+
     // A fetch can overrule the fetch constant's point or linear filtering. Each sampler
     // comes as a block of descriptors: as the constant says, then these four variants.
     std::string samplerVariant;
@@ -363,6 +454,9 @@ void ShaderRecompiler::recompile(const TextureFetchInstruction& instr, bool bicu
         out += ", cubeMapData";
         break;
     }
+
+    if (!lodArgument.empty())
+        print(", {}", lodArgument);
 
     out += ").";
 
@@ -1513,6 +1607,9 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
     out += "\tint aL = 0;\n";
     out += "\tbool p0 = false;\n";
     out += isPixelShader ? "\tfloat ps = 0.0;\n" : "\tprecise float ps = 0.0;\n";
+    out += "\tfloat textureLod = 0.0;\n";
+    out += "\tfloat3 textureGradientX = 0.0;\n";
+    out += "\tfloat3 textureGradientY = 0.0;\n";
     if (isPixelShader)
     {
 #ifdef UNLEASHED_RECOMP
